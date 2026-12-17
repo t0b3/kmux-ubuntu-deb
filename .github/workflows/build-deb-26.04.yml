@@ -36,7 +36,8 @@ jobs:
           apt-get update
           apt-get build-dep -y konsole
           apt-get install -y --no-install-recommends \
-            git ca-certificates ninja-build dpkg-dev file
+            git ca-certificates ninja-build dpkg-dev file \
+            libssh-dev   # SSH config support; not in konsole's build-deps on Ubuntu
 
       - name: Fetch kmux
         run: |
