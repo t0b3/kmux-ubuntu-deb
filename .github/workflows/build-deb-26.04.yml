@@ -1,0 +1,118 @@
+# Builds a .deb of kmux (https://github.com/futpib/kmux) for Ubuntu 26.04 LTS
+# and publishes it as a GitHub release in this repository.
+#
+# Put this file in its own (private or public) repo as
+# .github/workflows/build-deb-26.04.yml. No fork of kmux is needed.
+
+name: Build kmux .deb (Ubuntu 26.04)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "kmux branch, tag or commit to build"
+        default: master
+  schedule:
+    - cron: "47 3 * * 1"   # every Monday 03:47 UTC
+
+permissions:
+  contents: write          # needed to create releases
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Must match the Ubuntu release on your notebook. Do NOT use ubuntu:latest:
+    # it moves to the next LTS (28.04) one day and breaks this build silently.
+    container: ubuntu:26.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          # deb-src costs nothing in a throwaway container
+          sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          apt-get update
+          apt-get build-dep -y konsole
+          apt-get install -y --no-install-recommends \
+            git ca-certificates ninja-build dpkg-dev file
+
+      - name: Fetch kmux
+        run: |
+          git clone https://github.com/futpib/kmux.git src
+          cd src
+          git checkout "${{ inputs.ref || 'master' }}"
+          echo "KMUX_SHA=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
+          echo "KMUX_DATE=$(git log -1 --format=%cd --date=format:%Y%m%d)" >> "$GITHUB_ENV"
+
+      - name: Build
+        working-directory: src
+        run: |
+          # Upstream forces -Werror; drop it for a release build
+          sed -i -e '/add_compile_options(-Werror)/d' \
+                 -e '/add_compile_options(\/WX)/d' CMakeLists.txt
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DBUILD_TESTING=OFF \
+            -DWITH_KAPSULE=OFF
+          cmake --build build
+          DESTDIR="$GITHUB_WORKSPACE/pkg" cmake --install build
+          # Ship stripped binaries
+          find "$GITHUB_WORKSPACE/pkg" -type f -exec sh -c \
+            'file -b "$1" | grep -q "^ELF" && strip --strip-unneeded "$1"' _ {} \;
+
+      - name: Package .deb
+        run: |
+          set -eu
+          VERSION="0~git${KMUX_DATE}.${KMUX_SHA}~ubuntu26.04"
+          ARCH="$(dpkg --print-architecture)"
+          DEB="kmux_${VERSION}_${ARCH}.deb"
+
+          # dpkg-shlibdeps needs a debian/control to exist
+          mkdir -p debian
+          printf 'Source: kmux\n\nPackage: kmux\nArchitecture: any\n' > debian/control
+
+          ELFS=$(find pkg -type f -exec sh -c 'file -b "$1" | grep -q "^ELF" && echo "$1"' _ {} \;)
+          LIBDIR=$(dirname "$(find pkg -name 'libkmuxprivate.so*' | head -n1)")
+          SHLIBS=$(dpkg-shlibdeps -O --ignore-missing-info -l"$LIBDIR" \
+                     $(printf -- '-e%s ' $ELFS) \
+                   | sed -n 's/^shlibs:Depends=//p')
+          [ -n "$SHLIBS" ] || { echo "dpkg-shlibdeps found no dependencies" >&2; exit 1; }
+
+          mkdir -p pkg/DEBIAN
+          cat > pkg/DEBIAN/control <<EOF
+          Package: kmux
+          Version: ${VERSION}
+          Architecture: ${ARCH}
+          Maintainer: kmux .deb builder <noreply@example.invalid>
+          Section: x11
+          Priority: optional
+          Depends: ${SHLIBS}, tmux
+          Recommends: openssh-client
+          Homepage: https://github.com/futpib/kmux
+          Description: Konsole fork with native tmux control-mode integration
+           kmux maps tmux windows and panes onto native Konsole tabs and
+           splits using tmux control mode (tmux -CC), like iTerm2 on macOS.
+           Built from upstream commit ${KMUX_SHA}.
+          EOF
+
+          dpkg-deb --build --root-owner-group pkg "$DEB"
+          dpkg-deb --info "$DEB"
+          echo "DEB=$DEB" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # git tags may not contain '~'
+          echo "TAG=kmux-git${KMUX_DATE}-${KMUX_SHA}-ubuntu26.04" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.DEB }}
+          path: ${{ env.DEB }}
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: kmux ${{ env.VERSION }} (Ubuntu 26.04 LTS)
+          files: ${{ env.DEB }}
