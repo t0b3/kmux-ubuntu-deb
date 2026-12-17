@@ -3,6 +3,14 @@
 #
 # Put this file in its own (private or public) repo as
 # .github/workflows/build-deb-26.04.yml. No fork of kmux is needed.
+#
+# Licensing: kmux is GPL-2.0-or-later, with some MIT, LGPL-2.0-only and
+# "GPL-2.0-only OR GPL-3.0-only" files inherited from Konsole. Each release
+# therefore ships:
+#   - /usr/share/doc/kmux/copyright (Debian machine-readable format, generated
+#     from the SPDX headers) plus every upstream license text in the .deb
+#   - the exact corresponding source (including the build changes below) as a
+#     tarball and a patch next to the .deb, as the GPL requires for binaries.
 
 name: Build kmux .deb (Ubuntu 26.04)
 
@@ -44,8 +52,15 @@ jobs:
           git clone https://github.com/futpib/kmux.git src
           cd src
           git checkout "${{ inputs.ref || 'master' }}"
-          echo "KMUX_SHA=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
-          echo "KMUX_DATE=$(git log -1 --format=%cd --date=format:%Y%m%d)" >> "$GITHUB_ENV"
+          KMUX_SHA=$(git rev-parse --short=10 HEAD)
+          KMUX_DATE=$(git log -1 --format=%cd --date=format:%Y%m%d)
+          {
+            echo "KMUX_SHA=$KMUX_SHA"
+            echo "KMUX_FULL_SHA=$(git rev-parse HEAD)"
+            echo "VERSION=0~git${KMUX_DATE}.${KMUX_SHA}~ubuntu26.04"
+            # git tags may not contain '~'
+            echo "TAG=kmux-git${KMUX_DATE}-${KMUX_SHA}-ubuntu26.04"
+          } >> "$GITHUB_ENV"
 
       - name: Build
         working-directory: src
@@ -65,10 +80,103 @@ jobs:
           find "$GITHUB_WORKSPACE/pkg" -type f -exec sh -c \
             'file -b "$1" | grep -q "^ELF" && strip --strip-unneeded "$1"' _ {} \;
 
+      - name: Add copyright and license files
+        working-directory: src
+        shell: bash
+        run: |
+          set -euo pipefail
+          DOC="$GITHUB_WORKSPACE/pkg/usr/share/doc/kmux"
+          mkdir -p "$DOC/licenses"
+          cp LICENSES/*.txt "$DOC/licenses/"
+
+          spdx() {  # print the value of an SPDX tag from a file, one per line
+            { grep -oP "SPDX-$1:\s*\K.*" "$2" || true; } | sed -E 's#\s*(\*/)?\s*$##'
+          }
+          multiline() {  # Debian copyright continuation-line format
+            sed -e 's/[[:space:]]*$//' -e 's/^$/./' -e 's/^/ /'
+          }
+
+          # Group every shipped source file whose license differs from the
+          # project default, together with its copyright holders.
+          declare -A FILES COPY
+          while IFS= read -r -d '' f; do
+            lic=$(spdx License-Identifier "$f" | head -n1)
+            if [ -z "$lic" ] || [ "$lic" = "GPL-2.0-or-later" ]; then continue; fi
+            FILES[$lic]+="$f"$'\n'
+            COPY[$lic]+="$(spdx FileCopyrightText "$f")"$'\n'
+          done < <(git ls-files -z -- src ':!:src/tests' ':!:src/autotests')
+
+          {
+            echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
+            echo "Upstream-Name: kmux"
+            echo "Upstream-Contact: https://github.com/futpib/kmux/issues"
+            echo "Source: https://github.com/futpib/kmux"
+            echo "Comment: Built from upstream commit ${KMUX_FULL_SHA}."
+            echo " The exact corresponding source, including the small build changes"
+            echo " applied for this package, is attached to the GitHub release this"
+            echo " package was published in. Individual copyright holders are listed"
+            echo " in the SPDX-FileCopyrightText headers of each source file."
+            echo
+            echo "Files: *"
+            echo "Copyright: Konsole developers and kmux contributors"
+            echo "License: GPL-2.0-or-later"
+
+            for lic in $(printf '%s\n' "${!FILES[@]}" | sort | tr ' ' '\001'); do
+              lic=${lic//$'\001'/ }
+              echo
+              echo "Files: $(sed '/^$/d' <<<"${FILES[$lic]}" | sort -u | paste -sd' ')"
+              holders=$(sed '/^$/d' <<<"${COPY[$lic]}" | sort -u)
+              if [ -n "$holders" ]; then
+                sed '1s/^/Copyright: /;2,$s/^/ /' <<<"$holders"
+              else
+                echo "Copyright: see the source file headers"
+              fi
+              echo "License: ${lic// OR / or }"
+            done
+
+            # One stand-alone License paragraph per license identifier used
+            ids=$( { echo GPL-2.0-or-later; printf '%s\n' "${!FILES[@]}"; } \
+                   | tr '()' '  ' | tr ' ' '\n' \
+                   | grep -vxE 'OR|AND|WITH|or|and|' | sort -u )
+            for id in $ids; do
+              echo
+              echo "License: $id"
+              case "$id" in
+                GPL-2.0*)  common=GPL-2 ;;
+                GPL-3.0*)  common=GPL-3 ;;
+                LGPL-2.0*) common=LGPL-2 ;;
+                LGPL-2.1*) common=LGPL-2.1 ;;
+                LGPL-3.0*) common=LGPL-3 ;;
+                *)         common= ;;
+              esac
+              if [ -n "$common" ]; then
+                echo " On Debian and Ubuntu systems, the complete text of this license"
+                echo " can be found in /usr/share/common-licenses/$common and in"
+                echo " /usr/share/doc/kmux/licenses/$id.txt."
+              elif [ -f "LICENSES/$id.txt" ]; then
+                multiline < "LICENSES/$id.txt"
+              else
+                echo " See the upstream source for the full text of this license."
+              fi
+            done
+          } > "$DOC/copyright"
+
+          echo "----- generated copyright file -----"
+          cat "$DOC/copyright"
+
+      - name: Create corresponding source archive
+        working-directory: src
+        run: |
+          # Snapshot of the exact tree that was built (upstream commit plus
+          # the -Werror removal), and the same change as a separate patch.
+          TREE=$(git -c user.name=build -c user.email=build@localhost stash create)
+          git archive --format=tar.gz --prefix="kmux-${KMUX_SHA}/" \
+            -o "$GITHUB_WORKSPACE/${TAG}-source.tar.gz" "${TREE:-HEAD}"
+          git diff > "$GITHUB_WORKSPACE/${TAG}-build-changes.patch"
+
       - name: Package .deb
         run: |
           set -eu
-          VERSION="0~git${KMUX_DATE}.${KMUX_SHA}~ubuntu26.04"
           ARCH="$(dpkg --print-architecture)"
           DEB="kmux_${VERSION}_${ARCH}.deb"
 
@@ -97,24 +205,42 @@ jobs:
           Description: Konsole fork with native tmux control-mode integration
            kmux maps tmux windows and panes onto native Konsole tabs and
            splits using tmux control mode (tmux -CC), like iTerm2 on macOS.
-           Built from upstream commit ${KMUX_SHA}.
+           Built from upstream commit ${KMUX_SHA}. License: GPL-2.0-or-later
+           (parts MIT and LGPL-2.0-only); see /usr/share/doc/kmux/copyright.
           EOF
 
           dpkg-deb --build --root-owner-group pkg "$DEB"
           dpkg-deb --info "$DEB"
           echo "DEB=$DEB" >> "$GITHUB_ENV"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          # git tags may not contain '~'
-          echo "TAG=kmux-git${KMUX_DATE}-${KMUX_SHA}-ubuntu26.04" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.DEB }}
-          path: ${{ env.DEB }}
+          name: kmux-${{ env.VERSION }}
+          path: |
+            ${{ env.DEB }}
+            ${{ env.TAG }}-source.tar.gz
+            ${{ env.TAG }}-build-changes.patch
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           name: kmux ${{ env.VERSION }} (Ubuntu 26.04 LTS)
-          files: ${{ env.DEB }}
+          body: |
+            Unofficial Ubuntu 26.04 LTS build of [kmux](https://github.com/futpib/kmux)
+            from upstream commit [`${{ env.KMUX_SHA }}`](https://github.com/futpib/kmux/tree/${{ env.KMUX_FULL_SHA }}).
+
+            Install with `sudo apt install ./kmux_*.deb` after downloading the `.deb`.
+
+            **License:** GPL-2.0-or-later (some files MIT, LGPL-2.0-only, or
+            GPL-2.0-only OR GPL-3.0-only). Full details are in
+            `/usr/share/doc/kmux/copyright` inside the package.
+
+            **Source code:** `${{ env.TAG }}-source.tar.gz` is the exact
+            source this package was built from. It is the upstream commit plus
+            the changes in `${{ env.TAG }}-build-changes.patch`
+            (removal of `-Werror`).
+          files: |
+            ${{ env.DEB }}
+            ${{ env.TAG }}-source.tar.gz
+            ${{ env.TAG }}-build-changes.patch
