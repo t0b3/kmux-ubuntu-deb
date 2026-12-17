@@ -4,7 +4,7 @@
 # Put this file in its own (private or public) repo as
 # .github/workflows/build-deb.yml. No fork of kmux is needed.
 
-name: Build kmux .deb
+name: Build kmux .deb (Ubuntu 26.10)
 
 on:
   workflow_dispatch:
