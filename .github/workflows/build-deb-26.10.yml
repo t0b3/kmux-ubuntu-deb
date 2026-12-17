@@ -2,9 +2,9 @@
 # and publishes it as a GitHub release in this repository.
 #
 # Put this file in its own (private or public) repo as
-# .github/workflows/build-deb.yml. No fork of kmux is needed.
+# .github/workflows/build-deb-26.10.yml. No fork of kmux is needed.
 
-name: Build kmux .deb
+name: Build kmux .deb (Ubuntu 26.10)
 
 on:
   workflow_dispatch:
