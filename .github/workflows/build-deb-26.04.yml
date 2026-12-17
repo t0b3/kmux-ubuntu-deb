@@ -53,21 +53,12 @@ jobs:
           # Upstream forces -Werror; drop it for a release build
           sed -i -e '/add_compile_options(-Werror)/d' \
                  -e '/add_compile_options(\/WX)/d' CMakeLists.txt
-          # Drop translated handbooks for languages this Ubuntu's kdoctools
-          # doesn't support yet (e.g. Arabic on 26.04), or meinproc6 fails.
-          for d in po/*/docs; do
-            lang=$(basename "$(dirname "$d")")
-            c=/usr/share/kf6/kdoctools/customization
-            if [ ! -d "$c/$lang" ] && [ ! -d "$c/${lang//_/-}" ]; then
-              echo "Skipping $lang handbook (no kdoctools support)"
-              rm -rf "$d"
-            fi
-          done
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_INSTALL_PREFIX=/usr \
             -DBUILD_TESTING=OFF \
-            -DWITH_KAPSULE=OFF
+            -DWITH_KAPSULE=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_KF6DocTools=ON   # skip the handbook
           cmake --build build
           DESTDIR="$GITHUB_WORKSPACE/pkg" cmake --install build
           # Ship stripped binaries
